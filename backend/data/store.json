@@ -119,6 +119,27 @@
       "totalCents": 0,
       "originalTotalCents": 0,
       "isRecommended": false
+    },
+    {
+      "id": "quote-aa51c4fc2983",
+      "requestId": "req-seed-001",
+      "supplierName": "Fraud Test Co.",
+      "currency": "USD",
+      "originalUnitPriceCents": 100000,
+      "originalFreightCents": 5000,
+      "exchangeRate": 7.2645,
+      "exchangeRateSource": "中国人民银行基准汇率",
+      "exchangeRateDate": "2026-06-20",
+      "unitPriceCents": 726450,
+      "freightCents": 36323,
+      "leadDays": 10,
+      "paymentTerms": "Net 30",
+      "validUntil": "2026-07-31",
+      "remark": "Testing with fake rate 1.0",
+      "createdAt": "2026-06-20T09:37:19Z",
+      "totalCents": 0,
+      "originalTotalCents": 0,
+      "isRecommended": false
     }
   ],
   "orders": [

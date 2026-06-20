@@ -322,35 +322,51 @@ func (a *App) createQuote(w http.ResponseWriter, r *http.Request, requestID stri
 		input.Currency = defaultCurrency
 	}
 
-	if input.Currency != "CNY" {
-		today := time.Now().UTC().Format("2006-01-02")
-		if strings.TrimSpace(input.ExchangeRateDate) == "" {
-			input.ExchangeRateDate = today
-		}
-		if input.ExchangeRate <= 0 {
-			rate, err := getExchangeRate(input.Currency, input.ExchangeRateDate)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			input.ExchangeRate = rate
-		}
-		if strings.TrimSpace(input.ExchangeRateSource) == "" {
-			input.ExchangeRateSource = exchangeRateSource
-		}
-		input.UnitPriceCents = convertToCNY(input.OriginalUnitPriceCents, input.ExchangeRate)
-		input.FreightCents = convertToCNY(input.OriginalFreightCents, input.ExchangeRate)
-	} else {
-		input.ExchangeRate = 1.0
-		input.ExchangeRateSource = exchangeRateSource
-		input.ExchangeRateDate = time.Now().UTC().Format("2006-01-02")
-		input.UnitPriceCents = input.OriginalUnitPriceCents
-		input.FreightCents = input.OriginalFreightCents
-	}
-
 	if err := validateQuote(input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	today := time.Now().UTC()
+	todayStr := today.Format("2006-01-02")
+
+	if input.Currency != "CNY" {
+		rateDate := todayStr
+		if strings.TrimSpace(input.ExchangeRateDate) != "" {
+			parsedDate, err := time.Parse("2006-01-02", strings.TrimSpace(input.ExchangeRateDate))
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid exchangeRateDate format, expected YYYY-MM-DD")
+				return
+			}
+			earliest := today.AddDate(0, 0, -30)
+			if parsedDate.After(today) {
+				writeError(w, http.StatusBadRequest, "exchangeRateDate cannot be in the future")
+				return
+			}
+			if parsedDate.Before(earliest) {
+				writeError(w, http.StatusBadRequest, "exchangeRateDate cannot be earlier than 30 days ago")
+				return
+			}
+			rateDate = parsedDate.Format("2006-01-02")
+		}
+
+		rate, err := getExchangeRate(input.Currency, rateDate)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("汇率数据缺失：%s（%s）暂无可用汇率，请更换报价日期或联系管理员。原始错误：%s", input.Currency, rateDate, err.Error()))
+			return
+		}
+
+		input.ExchangeRateDate = rateDate
+		input.ExchangeRateSource = exchangeRateSource
+		input.ExchangeRate = rate
+		input.UnitPriceCents = convertToCNY(input.OriginalUnitPriceCents, rate)
+		input.FreightCents = convertToCNY(input.OriginalFreightCents, rate)
+	} else {
+		input.ExchangeRate = 1.0
+		input.ExchangeRateSource = exchangeRateSource
+		input.ExchangeRateDate = todayStr
+		input.UnitPriceCents = input.OriginalUnitPriceCents
+		input.FreightCents = input.OriginalFreightCents
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -405,13 +421,6 @@ func (a *App) createOrder(w http.ResponseWriter, r *http.Request, requestID stri
 		writeError(w, http.StatusNotFound, "quote not found for request")
 		return
 	}
-	if quote.Currency != "" && quote.Currency != "CNY" {
-		if quote.ExchangeRate <= 0 {
-			a.mu.Unlock()
-			writeError(w, http.StatusBadRequest, "exchange rate data missing, cannot create order")
-			return
-		}
-	}
 	if existing := a.findOrderByRequestLocked(requestID); existing != nil {
 		result := a.snapshotLocked()
 		a.mu.Unlock()
@@ -419,13 +428,47 @@ func (a *App) createOrder(w http.ResponseWriter, r *http.Request, requestID stri
 		return
 	}
 
-	now := time.Now().UTC()
-	total := quote.UnitPriceCents*req.Quantity + quote.FreightCents
-	originalTotal := quote.OriginalUnitPriceCents*req.Quantity + quote.OriginalFreightCents
 	currency := quote.Currency
 	if currency == "" {
 		currency = "CNY"
 	}
+
+	var orderRate float64 = 1.0
+	var orderRateSource string = exchangeRateSource
+	var orderRateDate string = quote.ExchangeRateDate
+	var orderTotal int
+	var orderOriginalTotal int = quote.OriginalUnitPriceCents*req.Quantity + quote.OriginalFreightCents
+
+	if currency != "CNY" {
+		rateDate := strings.TrimSpace(quote.ExchangeRateDate)
+		if rateDate == "" {
+			a.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "报价缺少汇率日期，无法生成订单")
+			return
+		}
+		serverRate, rateErr := getExchangeRate(currency, rateDate)
+		if rateErr != nil {
+			a.mu.Unlock()
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("汇率校验失败：%s（%s）暂无可用汇率，无法生成订单。请稍后重试或联系管理员。原始错误：%s", currency, rateDate, rateErr.Error()))
+			return
+		}
+		orderRate = serverRate
+		orderRateSource = exchangeRateSource
+		orderRateDate = rateDate
+
+		originalUnitTotal := quote.OriginalUnitPriceCents * req.Quantity
+		orderTotal = convertToCNY(originalUnitTotal, serverRate) + convertToCNY(quote.OriginalFreightCents, serverRate)
+	} else {
+		orderRate = 1.0
+		orderRateSource = exchangeRateSource
+		orderRateDate = quote.ExchangeRateDate
+		if orderRateDate == "" {
+			orderRateDate = time.Now().UTC().Format("2006-01-02")
+		}
+		orderTotal = quote.UnitPriceCents*req.Quantity + quote.FreightCents
+	}
+
+	now := time.Now().UTC()
 	order := PurchaseOrder{
 		ID:                   "po-" + randomID(),
 		OrderNo:              fmt.Sprintf("PO-%s-%03d", now.Format("20060102"), len(a.data.Orders)+1),
@@ -433,11 +476,11 @@ func (a *App) createOrder(w http.ResponseWriter, r *http.Request, requestID stri
 		QuoteID:              quote.ID,
 		SupplierName:         quote.SupplierName,
 		Currency:             currency,
-		OriginalTotalCents:   originalTotal,
-		ExchangeRate:         quote.ExchangeRate,
-		ExchangeRateSource:   quote.ExchangeRateSource,
-		ExchangeRateDate:     quote.ExchangeRateDate,
-		TotalCents:           total,
+		OriginalTotalCents:   orderOriginalTotal,
+		ExchangeRate:         orderRate,
+		ExchangeRateSource:   orderRateSource,
+		ExchangeRateDate:     orderRateDate,
+		TotalCents:           orderTotal,
 		ExpectedDeliveryDate: now.AddDate(0, 0, quote.LeadDays).Format("2006-01-02"),
 		Status:               "created",
 		CreatedAt:            now.Format(time.RFC3339),
@@ -574,17 +617,6 @@ func validateQuote(quote SupplierQuote) error {
 	}
 	if quote.OriginalFreightCents < 0 {
 		return errors.New("originalFreightCents must be non-negative")
-	}
-	if quote.Currency != "CNY" {
-		if quote.ExchangeRate <= 0 {
-			return errors.New("exchangeRate is required for foreign currency quotes")
-		}
-		if strings.TrimSpace(quote.ExchangeRateSource) == "" {
-			return errors.New("exchangeRateSource is required for foreign currency quotes")
-		}
-		if strings.TrimSpace(quote.ExchangeRateDate) == "" {
-			return errors.New("exchangeRateDate is required for foreign currency quotes")
-		}
 	}
 	if quote.LeadDays <= 0 {
 		return errors.New("leadDays must be greater than 0")
