@@ -56,13 +56,15 @@
             <form id="quote-form" class="form-grid">
               <label class="full">询价单<select name="requestId" id="quote-request-select"></select></label>
               <label>供应商<input name="supplierName" value="Vertex Supply" required /></label>
+              <label>币种<select name="currency" id="quote-currency-select"></select></label>
               <label>单价<input name="unitPrice" type="number" min="0.01" step="0.01" value="389.5" required /></label>
               <label>运费<input name="freight" type="number" min="0" step="0.01" value="180" required /></label>
               <label>交期天数<input name="leadDays" type="number" min="1" value="7" required /></label>
               <label>付款条件<input name="paymentTerms" value="Net 15" required /></label>
               <label>有效期<input name="validUntil" type="date" required /></label>
               <label class="full">报价备注<textarea name="remark">Includes replacement units for DOA devices.</textarea></label>
-              <button class="primary-button" type="submit">保存报价</button>
+              <div class="full" id="exchange-rate-info"></div>
+              <button class="primary-button" type="submit" id="quote-submit-btn">保存报价</button>
             </form>
           </section>
         </div>

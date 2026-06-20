@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +18,38 @@ import (
 	"time"
 )
 
-const listenAddr = "127.0.0.1:8331"
+const listenAddr = "127.0.0.1:8333"
+const defaultCurrency = "CNY"
+const exchangeRateSource = "中国人民银行基准汇率"
+
+type CurrencyInfo struct {
+	Code   string `json:"code"`
+	Name   string `json:"name"`
+	Symbol string `json:"symbol"`
+}
+
+var supportedCurrencies = []CurrencyInfo{
+	{Code: "CNY", Name: "人民币", Symbol: "¥"},
+	{Code: "USD", Name: "美元", Symbol: "$"},
+	{Code: "EUR", Name: "欧元", Symbol: "€"},
+	{Code: "GBP", Name: "英镑", Symbol: "£"},
+	{Code: "JPY", Name: "日元", Symbol: "¥"},
+	{Code: "HKD", Name: "港币", Symbol: "HK$"},
+	{Code: "SGD", Name: "新加坡元", Symbol: "S$"},
+	{Code: "AUD", Name: "澳元", Symbol: "A$"},
+	{Code: "CAD", Name: "加元", Symbol: "C$"},
+}
+
+var mockExchangeRates = map[string]map[string]float64{
+	"2026-06-18": {"USD": 7.2580, "EUR": 7.8652, "GBP": 9.1234, "JPY": 0.0485, "HKD": 0.9285, "SGD": 5.3821, "AUD": 4.7234, "CAD": 5.3456},
+	"2026-06-19": {"USD": 7.2612, "EUR": 7.8723, "GBP": 9.1345, "JPY": 0.0487, "HKD": 0.9289, "SGD": 5.3856, "AUD": 4.7267, "CAD": 5.3489},
+	"2026-06-20": {"USD": 7.2645, "EUR": 7.8789, "GBP": 9.1456, "JPY": 0.0489, "HKD": 0.9293, "SGD": 5.3892, "AUD": 4.7301, "CAD": 5.3523},
+	"2026-06-21": {"USD": 7.2678, "EUR": 7.8856, "GBP": 9.1567, "JPY": 0.0491, "HKD": 0.9297, "SGD": 5.3928, "AUD": 4.7335, "CAD": 5.3557},
+	"2026-06-22": {"USD": 7.2712, "EUR": 7.8923, "GBP": 9.1678, "JPY": 0.0493, "HKD": 0.9301, "SGD": 5.3964, "AUD": 4.7369, "CAD": 5.3591},
+	"2026-06-23": {"USD": 7.2745, "EUR": 7.8989, "GBP": 9.1789, "JPY": 0.0495, "HKD": 0.9305, "SGD": 5.4000, "AUD": 4.7403, "CAD": 5.3625},
+	"2026-06-24": {"USD": 7.2778, "EUR": 7.9056, "GBP": 9.1900, "JPY": 0.0497, "HKD": 0.9309, "SGD": 5.4036, "AUD": 4.7437, "CAD": 5.3659},
+	"2026-06-25": {"USD": 7.2812, "EUR": 7.9123, "GBP": 9.2011, "JPY": 0.0499, "HKD": 0.9313, "SGD": 5.4072, "AUD": 4.7471, "CAD": 5.3693},
+}
 
 type PurchaseRequest struct {
 	ID           string `json:"id"`
@@ -34,30 +66,42 @@ type PurchaseRequest struct {
 }
 
 type SupplierQuote struct {
-	ID             string `json:"id"`
-	RequestID      string `json:"requestId"`
-	SupplierName   string `json:"supplierName"`
-	UnitPriceCents int    `json:"unitPriceCents"`
-	FreightCents   int    `json:"freightCents"`
-	LeadDays       int    `json:"leadDays"`
-	PaymentTerms   string `json:"paymentTerms"`
-	ValidUntil     string `json:"validUntil"`
-	Remark         string `json:"remark"`
-	CreatedAt      string `json:"createdAt"`
-	TotalCents     int    `json:"totalCents"`
-	IsRecommended  bool   `json:"isRecommended"`
+	ID                     string  `json:"id"`
+	RequestID              string  `json:"requestId"`
+	SupplierName           string  `json:"supplierName"`
+	Currency               string  `json:"currency"`
+	OriginalUnitPriceCents int     `json:"originalUnitPriceCents"`
+	OriginalFreightCents   int     `json:"originalFreightCents"`
+	ExchangeRate           float64 `json:"exchangeRate"`
+	ExchangeRateSource     string  `json:"exchangeRateSource"`
+	ExchangeRateDate       string  `json:"exchangeRateDate"`
+	UnitPriceCents         int     `json:"unitPriceCents"`
+	FreightCents           int     `json:"freightCents"`
+	LeadDays               int     `json:"leadDays"`
+	PaymentTerms           string  `json:"paymentTerms"`
+	ValidUntil             string  `json:"validUntil"`
+	Remark                 string  `json:"remark"`
+	CreatedAt              string  `json:"createdAt"`
+	TotalCents             int     `json:"totalCents"`
+	OriginalTotalCents     int     `json:"originalTotalCents"`
+	IsRecommended          bool    `json:"isRecommended"`
 }
 
 type PurchaseOrder struct {
-	ID                   string `json:"id"`
-	OrderNo              string `json:"orderNo"`
-	RequestID            string `json:"requestId"`
-	QuoteID              string `json:"quoteId"`
-	SupplierName         string `json:"supplierName"`
-	TotalCents           int    `json:"totalCents"`
-	ExpectedDeliveryDate string `json:"expectedDeliveryDate"`
-	Status               string `json:"status"`
-	CreatedAt            string `json:"createdAt"`
+	ID                   string  `json:"id"`
+	OrderNo              string  `json:"orderNo"`
+	RequestID            string  `json:"requestId"`
+	QuoteID              string  `json:"quoteId"`
+	SupplierName         string  `json:"supplierName"`
+	Currency             string  `json:"currency"`
+	OriginalTotalCents   int     `json:"originalTotalCents"`
+	ExchangeRate         float64 `json:"exchangeRate"`
+	ExchangeRateSource   string  `json:"exchangeRateSource"`
+	ExchangeRateDate     string  `json:"exchangeRateDate"`
+	TotalCents           int     `json:"totalCents"`
+	ExpectedDeliveryDate string  `json:"expectedDeliveryDate"`
+	Status               string  `json:"status"`
+	CreatedAt            string  `json:"createdAt"`
 }
 
 type StoreData struct {
@@ -82,12 +126,81 @@ func main() {
 	mux.HandleFunc("/api/overview", app.handleOverview)
 	mux.HandleFunc("/api/requests", app.handleRequests)
 	mux.HandleFunc("/api/requests/", app.handleRequestActions)
+	mux.HandleFunc("/api/currencies", handleCurrencies)
+	mux.HandleFunc("/api/exchange-rate", handleExchangeRate)
 	mux.Handle("/", http.FileServer(http.Dir(filepath.Join("..", "frontend"))))
 
 	log.Printf("procurement quote service listening on http://%s", listenAddr)
 	if err := http.ListenAndServe(listenAddr, withCORS(mux)); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func handleCurrencies(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, supportedCurrencies)
+}
+
+func handleExchangeRate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	currency := r.URL.Query().Get("currency")
+	date := r.URL.Query().Get("date")
+	if strings.TrimSpace(currency) == "" {
+		writeError(w, http.StatusBadRequest, "currency is required")
+		return
+	}
+	currency = strings.ToUpper(currency)
+	if currency == "CNY" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"currency": "CNY",
+			"rate":     1.0,
+			"source":   exchangeRateSource,
+			"date":     time.Now().UTC().Format("2006-01-02"),
+		})
+		return
+	}
+	if strings.TrimSpace(date) == "" {
+		date = time.Now().UTC().Format("2006-01-02")
+	}
+	rate, err := getExchangeRate(currency, date)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"currency": currency,
+		"rate":     rate,
+		"source":   exchangeRateSource,
+		"date":     date,
+	})
+}
+
+func getExchangeRate(currency, date string) (float64, error) {
+	if rates, ok := mockExchangeRates[date]; ok {
+		if rate, ok := rates[currency]; ok {
+			return rate, nil
+		}
+	}
+	return 0, fmt.Errorf("exchange rate not available for %s on %s", currency, date)
+}
+
+func isCurrencySupported(currency string) bool {
+	for _, c := range supportedCurrencies {
+		if c.Code == currency {
+			return true
+		}
+	}
+	return false
+}
+
+func convertToCNY(amountCents int, rate float64) int {
+	return int(math.Round(float64(amountCents) * rate))
 }
 
 func NewApp(dataPath string) (*App, error) {
@@ -204,10 +317,42 @@ func (a *App) createQuote(w http.ResponseWriter, r *http.Request, requestID stri
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
+
+	if strings.TrimSpace(input.Currency) == "" {
+		input.Currency = defaultCurrency
+	}
+
+	if input.Currency != "CNY" {
+		today := time.Now().UTC().Format("2006-01-02")
+		if strings.TrimSpace(input.ExchangeRateDate) == "" {
+			input.ExchangeRateDate = today
+		}
+		if input.ExchangeRate <= 0 {
+			rate, err := getExchangeRate(input.Currency, input.ExchangeRateDate)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			input.ExchangeRate = rate
+		}
+		if strings.TrimSpace(input.ExchangeRateSource) == "" {
+			input.ExchangeRateSource = exchangeRateSource
+		}
+		input.UnitPriceCents = convertToCNY(input.OriginalUnitPriceCents, input.ExchangeRate)
+		input.FreightCents = convertToCNY(input.OriginalFreightCents, input.ExchangeRate)
+	} else {
+		input.ExchangeRate = 1.0
+		input.ExchangeRateSource = exchangeRateSource
+		input.ExchangeRateDate = time.Now().UTC().Format("2006-01-02")
+		input.UnitPriceCents = input.OriginalUnitPriceCents
+		input.FreightCents = input.OriginalFreightCents
+	}
+
 	if err := validateQuote(input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	input.ID = "quote-" + randomID()
 	input.RequestID = requestID
@@ -260,6 +405,13 @@ func (a *App) createOrder(w http.ResponseWriter, r *http.Request, requestID stri
 		writeError(w, http.StatusNotFound, "quote not found for request")
 		return
 	}
+	if quote.Currency != "" && quote.Currency != "CNY" {
+		if quote.ExchangeRate <= 0 {
+			a.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "exchange rate data missing, cannot create order")
+			return
+		}
+	}
 	if existing := a.findOrderByRequestLocked(requestID); existing != nil {
 		result := a.snapshotLocked()
 		a.mu.Unlock()
@@ -269,12 +421,22 @@ func (a *App) createOrder(w http.ResponseWriter, r *http.Request, requestID stri
 
 	now := time.Now().UTC()
 	total := quote.UnitPriceCents*req.Quantity + quote.FreightCents
+	originalTotal := quote.OriginalUnitPriceCents*req.Quantity + quote.OriginalFreightCents
+	currency := quote.Currency
+	if currency == "" {
+		currency = "CNY"
+	}
 	order := PurchaseOrder{
 		ID:                   "po-" + randomID(),
 		OrderNo:              fmt.Sprintf("PO-%s-%03d", now.Format("20060102"), len(a.data.Orders)+1),
 		RequestID:            requestID,
 		QuoteID:              quote.ID,
 		SupplierName:         quote.SupplierName,
+		Currency:             currency,
+		OriginalTotalCents:   originalTotal,
+		ExchangeRate:         quote.ExchangeRate,
+		ExchangeRateSource:   quote.ExchangeRateSource,
+		ExchangeRateDate:     quote.ExchangeRateDate,
 		TotalCents:           total,
 		ExpectedDeliveryDate: now.AddDate(0, 0, quote.LeadDays).Format("2006-01-02"),
 		Status:               "created",
@@ -325,7 +487,16 @@ func (a *App) snapshotLocked() StoreData {
 	for i := range result.Quotes {
 		quantity := quantityByRequest[result.Quotes[i].RequestID]
 		result.Quotes[i].TotalCents = result.Quotes[i].UnitPriceCents*quantity + result.Quotes[i].FreightCents
+		result.Quotes[i].OriginalTotalCents = result.Quotes[i].OriginalUnitPriceCents*quantity + result.Quotes[i].OriginalFreightCents
 		result.Quotes[i].IsRecommended = bestByRequest[result.Quotes[i].RequestID] == result.Quotes[i].ID
+		if result.Quotes[i].Currency == "" {
+			result.Quotes[i].Currency = "CNY"
+			result.Quotes[i].OriginalUnitPriceCents = result.Quotes[i].UnitPriceCents
+			result.Quotes[i].OriginalFreightCents = result.Quotes[i].FreightCents
+			result.Quotes[i].ExchangeRate = 1.0
+			result.Quotes[i].ExchangeRateSource = exchangeRateSource
+			result.Quotes[i].ExchangeRateDate = result.Quotes[i].CreatedAt[:10]
+		}
 	}
 	sort.Slice(result.Quotes, func(i, j int) bool {
 		if result.Quotes[i].RequestID == result.Quotes[j].RequestID {
@@ -392,11 +563,28 @@ func validateQuote(quote SupplierQuote) error {
 	if strings.TrimSpace(quote.SupplierName) == "" {
 		return errors.New("supplierName is required")
 	}
-	if quote.UnitPriceCents <= 0 {
-		return errors.New("unitPriceCents must be greater than 0")
+	if strings.TrimSpace(quote.Currency) == "" {
+		quote.Currency = defaultCurrency
 	}
-	if quote.FreightCents < 0 {
-		return errors.New("freightCents must be non-negative")
+	if !isCurrencySupported(quote.Currency) {
+		return fmt.Errorf("unsupported currency: %s", quote.Currency)
+	}
+	if quote.OriginalUnitPriceCents <= 0 {
+		return errors.New("originalUnitPriceCents must be greater than 0")
+	}
+	if quote.OriginalFreightCents < 0 {
+		return errors.New("originalFreightCents must be non-negative")
+	}
+	if quote.Currency != "CNY" {
+		if quote.ExchangeRate <= 0 {
+			return errors.New("exchangeRate is required for foreign currency quotes")
+		}
+		if strings.TrimSpace(quote.ExchangeRateSource) == "" {
+			return errors.New("exchangeRateSource is required for foreign currency quotes")
+		}
+		if strings.TrimSpace(quote.ExchangeRateDate) == "" {
+			return errors.New("exchangeRateDate is required for foreign currency quotes")
+		}
 	}
 	if quote.LeadDays <= 0 {
 		return errors.New("leadDays must be greater than 0")
@@ -412,6 +600,8 @@ func validateQuote(quote SupplierQuote) error {
 
 func seedData() StoreData {
 	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+	usdRate, _ := getExchangeRate("USD", today)
 	req := PurchaseRequest{
 		ID:           "req-seed-001",
 		ItemName:     "Industrial Tablets",
@@ -429,28 +619,58 @@ func seedData() StoreData {
 		Requests: []PurchaseRequest{req},
 		Quotes: []SupplierQuote{
 			{
-				ID:             "quote-seed-001",
-				RequestID:      req.ID,
-				SupplierName:   "Northwind Supply",
-				UnitPriceCents: 37200,
-				FreightCents:   3500,
-				LeadDays:       9,
-				PaymentTerms:   "Net 30",
-				ValidUntil:     now.AddDate(0, 0, 11).Format("2006-01-02"),
-				Remark:         "Includes standard warranty.",
-				CreatedAt:      now.Add(-90 * time.Minute).Format(time.RFC3339),
+				ID:                     "quote-seed-001",
+				RequestID:              req.ID,
+				SupplierName:           "Northwind Supply",
+				Currency:               "CNY",
+				OriginalUnitPriceCents: 37200,
+				OriginalFreightCents:   3500,
+				ExchangeRate:           1.0,
+				ExchangeRateSource:     exchangeRateSource,
+				ExchangeRateDate:       today,
+				UnitPriceCents:         37200,
+				FreightCents:           3500,
+				LeadDays:               9,
+				PaymentTerms:           "Net 30",
+				ValidUntil:             now.AddDate(0, 0, 11).Format("2006-01-02"),
+				Remark:                 "Includes standard warranty.",
+				CreatedAt:              now.Add(-90 * time.Minute).Format(time.RFC3339),
 			},
 			{
-				ID:             "quote-seed-002",
-				RequestID:      req.ID,
-				SupplierName:   "Apex Devices",
-				UnitPriceCents: 36500,
-				FreightCents:   5200,
-				LeadDays:       12,
-				PaymentTerms:   "50% deposit",
-				ValidUntil:     now.AddDate(0, 0, 13).Format("2006-01-02"),
-				Remark:         "Lowest unit price but slower delivery.",
-				CreatedAt:      now.Add(-80 * time.Minute).Format(time.RFC3339),
+				ID:                     "quote-seed-002",
+				RequestID:              req.ID,
+				SupplierName:           "Global Tech Imports",
+				Currency:               "USD",
+				OriginalUnitPriceCents: 50000,
+				OriginalFreightCents:   8000,
+				ExchangeRate:           usdRate,
+				ExchangeRateSource:     exchangeRateSource,
+				ExchangeRateDate:       today,
+				UnitPriceCents:         convertToCNY(50000, usdRate),
+				FreightCents:           convertToCNY(8000, usdRate),
+				LeadDays:               14,
+				PaymentTerms:           "T/T in advance",
+				ValidUntil:             now.AddDate(0, 0, 10).Format("2006-01-02"),
+				Remark:                 "Overseas supplier, USD quotation.",
+				CreatedAt:              now.Add(-85 * time.Minute).Format(time.RFC3339),
+			},
+			{
+				ID:                     "quote-seed-003",
+				RequestID:              req.ID,
+				SupplierName:           "Apex Devices",
+				Currency:               "CNY",
+				OriginalUnitPriceCents: 36500,
+				OriginalFreightCents:   5200,
+				ExchangeRate:           1.0,
+				ExchangeRateSource:     exchangeRateSource,
+				ExchangeRateDate:       today,
+				UnitPriceCents:         36500,
+				FreightCents:           5200,
+				LeadDays:               12,
+				PaymentTerms:           "50% deposit",
+				ValidUntil:             now.AddDate(0, 0, 13).Format("2006-01-02"),
+				Remark:                 "Lowest unit price but slower delivery.",
+				CreatedAt:              now.Add(-80 * time.Minute).Format(time.RFC3339),
 			},
 		},
 		Orders: []PurchaseOrder{},

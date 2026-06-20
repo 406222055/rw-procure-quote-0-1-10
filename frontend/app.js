@@ -2,14 +2,31 @@ const state = {
   requests: [],
   quotes: [],
   orders: [],
+  currencies: [],
 };
 
-const money = new Intl.NumberFormat('zh-CN', {
-  style: 'currency',
-  currency: 'CNY',
-});
+const moneyFormatters = {};
+
+function getMoneyFormatter(currency) {
+  if (!moneyFormatters[currency]) {
+    try {
+      moneyFormatters[currency] = new Intl.NumberFormat('zh-CN', {
+        style: 'currency',
+        currency: currency,
+      });
+    } catch {
+      moneyFormatters[currency] = new Intl.NumberFormat('zh-CN', {
+        style: 'currency',
+        currency: 'CNY',
+      });
+    }
+  }
+  return moneyFormatters[currency];
+}
 
 const $ = (selector) => document.querySelector(selector);
+
+let currentExchangeRate = null;
 
 document.addEventListener('DOMContentLoaded', () => {
   const requiredDate = new Date();
@@ -31,8 +48,67 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#refresh-btn').addEventListener('click', loadOverview);
   $('#request-form').addEventListener('submit', createRequest);
   $('#quote-form').addEventListener('submit', createQuote);
+  $('#quote-currency-select').addEventListener('change', onCurrencyChange);
+  loadCurrencies();
   loadOverview();
 });
+
+async function loadCurrencies() {
+  try {
+    const currencies = await api('/api/currencies');
+    state.currencies = currencies;
+    renderCurrencySelect();
+  } catch (error) {
+    toast('加载币种列表失败');
+  }
+}
+
+function renderCurrencySelect() {
+  const select = $('#quote-currency-select');
+  select.innerHTML = state.currencies
+    .map((c) => `<option value="${c.code}">${c.code} - ${c.name} (${c.symbol})</option>`)
+    .join('');
+  onCurrencyChange();
+}
+
+async function onCurrencyChange() {
+  const currency = $('#quote-currency-select').value;
+  const infoDiv = $('#exchange-rate-info');
+  const submitBtn = $('#quote-submit-btn');
+  
+  if (!currency || currency === 'CNY') {
+    infoDiv.innerHTML = '';
+    currentExchangeRate = { rate: 1.0, source: '中国人民银行基准汇率', date: new Date().toISOString().slice(0, 10) };
+    submitBtn.disabled = false;
+    return;
+  }
+
+  infoDiv.innerHTML = '<span class="loading">正在获取汇率...</span>';
+  submitBtn.disabled = true;
+
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const rate = await api(`/api/exchange-rate?currency=${currency}&date=${today}`);
+    currentExchangeRate = rate;
+    infoDiv.innerHTML = `
+      <div class="rate-info">
+        <span class="badge done">汇率已获取</span>
+        <span>1 ${currency} = ${rate.rate.toFixed(4)} CNY</span>
+        <span class="muted">来源：${rate.source} · ${rate.date}</span>
+      </div>
+    `;
+    submitBtn.disabled = false;
+  } catch (error) {
+    currentExchangeRate = null;
+    infoDiv.innerHTML = `
+      <div class="rate-info error">
+        <span class="badge warn">汇率缺失</span>
+        <span class="danger">${error.message}，无法保存外币报价</span>
+      </div>
+    `;
+    submitBtn.disabled = true;
+  }
+}
 
 async function loadOverview() {
   const data = await api('/api/overview');
@@ -65,14 +141,23 @@ async function createQuote(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const requestId = form.requestId.value;
+  const currency = form.currency.value;
   if (!requestId) {
     toast('请先选择询价单');
     return;
   }
+  if (currency !== 'CNY' && !currentExchangeRate) {
+    toast('汇率数据缺失，无法保存外币报价');
+    return;
+  }
   const payload = {
     supplierName: form.supplierName.value.trim(),
-    unitPriceCents: toCents(form.unitPrice.value),
-    freightCents: toCents(form.freight.value),
+    currency: currency,
+    originalUnitPriceCents: toCents(form.unitPrice.value),
+    originalFreightCents: toCents(form.freight.value),
+    exchangeRate: currentExchangeRate?.rate || 1.0,
+    exchangeRateSource: currentExchangeRate?.source || '中国人民银行基准汇率',
+    exchangeRateDate: currentExchangeRate?.date || new Date().toISOString().slice(0, 10),
     leadDays: Number(form.leadDays.value),
     paymentTerms: form.paymentTerms.value.trim(),
     validUntil: form.validUntil.value,
@@ -87,6 +172,11 @@ async function createQuote(event) {
 }
 
 async function createOrder(requestId, quoteId) {
+  const quote = state.quotes.find((q) => q.id === quoteId);
+  if (quote && quote.currency !== 'CNY' && (!quote.exchangeRate || quote.exchangeRate <= 0)) {
+    toast('汇率数据缺失，无法生成订单');
+    return;
+  }
   const data = await api(`/api/requests/${requestId}/orders`, {
     method: 'POST',
     body: JSON.stringify({ quoteId }),
@@ -185,37 +275,64 @@ function renderQuoteTable(request, quotes, order) {
       <thead>
         <tr>
           <th>供应商</th>
-          <th>单价</th>
-          <th>运费</th>
-          <th>总价</th>
+          <th>币种</th>
+          <th>单价（原币）</th>
+          <th>运费（原币）</th>
+          <th>汇率</th>
+          <th>单价（人民币）</th>
+          <th>总价（人民币）</th>
           <th>交期</th>
           <th>付款</th>
           <th>操作</th>
         </tr>
       </thead>
       <tbody>
-        ${quotes.map((quote) => `
-          <tr>
-            <td>${escapeHTML(quote.supplierName)} ${quote.isRecommended ? '<span class="badge done">推荐</span>' : ''}</td>
-            <td>${formatCents(quote.unitPriceCents)}</td>
-            <td>${formatCents(quote.freightCents)}</td>
-            <td><strong>${formatCents(quote.totalCents)}</strong></td>
-            <td>${quote.leadDays} 天</td>
-            <td>${escapeHTML(quote.paymentTerms)}</td>
-            <td>
-              <button class="order-button" data-order data-request-id="${request.id}" data-quote-id="${quote.id}" ${order ? 'disabled' : ''}>
-                ${order ? '已下单' : '生成订单'}
-              </button>
-            </td>
-          </tr>
-        `).join('')}
+        ${quotes.map((quote) => {
+          const currency = quote.currency || 'CNY';
+          const isForeign = currency !== 'CNY';
+          const canCreateOrder = !order && (!isForeign || (quote.exchangeRate && quote.exchangeRate > 0));
+          return `
+            <tr class="${isForeign ? 'foreign-currency' : ''}">
+              <td>
+                ${escapeHTML(quote.supplierName)} 
+                ${quote.isRecommended ? '<span class="badge done">推荐</span>' : ''}
+                ${isForeign ? '<span class="badge">境外</span>' : ''}
+              </td>
+              <td><strong>${currency}</strong></td>
+              <td>${formatCentsWithCurrency(quote.originalUnitPriceCents, currency)}</td>
+              <td>${formatCentsWithCurrency(quote.originalFreightCents, currency)}</td>
+              <td>
+                ${isForeign ? `
+                  <div class="rate-detail">
+                    <strong>1 ${currency} = ${quote.exchangeRate?.toFixed(4) || 'N/A'} CNY</strong>
+                    <small class="muted">${escapeHTML(quote.exchangeRateSource || '')}</small>
+                    <small class="muted">${escapeHTML(quote.exchangeRateDate || '')}</small>
+                  </div>
+                ` : '<span class="muted">本币</span>'}
+              </td>
+              <td>${formatCents(quote.unitPriceCents)}</td>
+              <td><strong>${formatCents(quote.totalCents)}</strong></td>
+              <td>${quote.leadDays} 天</td>
+              <td>${escapeHTML(quote.paymentTerms)}</td>
+              <td>
+                <button class="order-button" data-order data-request-id="${request.id}" data-quote-id="${quote.id}" ${canCreateOrder ? '' : 'disabled'} title="${!canCreateOrder && isForeign ? '汇率数据缺失' : ''}">
+                  ${order ? '已下单' : (canCreateOrder ? '生成订单' : '汇率缺失')}
+                </button>
+              </td>
+            </tr>
+          `;
+        }).join('')}
       </tbody>
     </table>
   `;
 }
 
 function formatCents(cents) {
-  return money.format((Number(cents) || 0) / 100);
+  return getMoneyFormatter('CNY').format((Number(cents) || 0) / 100);
+}
+
+function formatCentsWithCurrency(cents, currency) {
+  return getMoneyFormatter(currency).format((Number(cents) || 0) / 100);
 }
 
 function toCents(value) {
